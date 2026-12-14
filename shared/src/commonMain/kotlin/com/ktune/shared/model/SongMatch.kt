@@ -5,23 +5,29 @@ import kotlin.math.max
 
 /**
  * 検索結果から「同じ曲」を選ぶための判定。
- * インスト・ライブ・カバーなどの別バージョンを外し、残った候補から曲名・アーティスト・長さがいちばん近いものを選ぶ。
+ * インスト・ライブ・カバー・別の言語などの別バージョンを外し、残った候補から曲名・アーティスト・長さがいちばん近いものを選ぶ。
  */
 object SongMatch {
     /** 英語のバージョン表記。単語単位で探す（"Olive" の "live" は拾わない）。 */
     private val asciiTags = listOf(
         "instrumental", "inst", "off vocal", "offvocal", "karaoke", "acoustic", "unplugged", "remix", "live", "cover",
         "sped up", "speed up", "slowed", "nightcore", "ver", "version", "tv size", "acapella", "a cappella", "8bit", "first take",
+        // 言語の版（英語版など）も別の版として扱う
+        "english", "japanese", "korean", "chinese", "spanish",
     )
 
     /** 日本語のバージョン表記。部分一致で探す。 */
-    private val japaneseTags = listOf("インスト", "オフボーカル", "カラオケ", "アコースティック", "弾き語り", "リミックス", "ライブ", "カバー")
+    private val japaneseTags = listOf(
+        "インスト", "オフボーカル", "カラオケ", "アコースティック", "弾き語り", "リミックス", "ライブ", "カバー",
+        "英語", "日本語", "韓国語", "中国語",
+    )
 
     /** 同じ意味の表記をそろえる（元が「(Inst.)」で候補が「(Instrumental)」なら同じ版とみなす）。 */
     private val sameMeaning = mapOf(
         "inst" to "instrumental", "インスト" to "instrumental",
         "offvocal" to "off vocal", "オフボーカル" to "off vocal",
         "カラオケ" to "karaoke", "アコースティック" to "acoustic", "リミックス" to "remix", "ライブ" to "live", "カバー" to "cover",
+        "英語" to "english", "日本語" to "japanese", "韓国語" to "korean", "中国語" to "chinese",
         "version" to "ver", "speed up" to "sped up", "a cappella" to "acapella",
     )
 
@@ -83,16 +89,46 @@ object SongMatch {
 
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
-    /** 曲名とアーティスト名がおおむね合うか（片方がもう片方を含めばよい）。点数を付ける前の絞り込みに使う。 */
+    /** ラテン文字以外の文字（かな・漢字・ハングルなど）だけを抜き出す。 */
+    private fun nativeLetters(s: String) = s.filter { it.isLetter() && it.code > 0x024F }
+
+    /**
+     * 同じ言語の版か。元の曲名にかな・漢字などがあれば、候補にもその文字が入っていなければならない。
+     * 英語表示では日本語の曲名に訳が付く（「アイドル - Idol」）ので、含むかどうかだけで比べると
+     * 英語版の「Idol」まで同じ曲になってしまう。
+     */
+    fun sameLanguage(originalTitle: String, candidateTitle: String): Boolean {
+        val original = nativeLetters(SongText.cleanTitle(originalTitle))
+        if (original.isEmpty()) return true
+        val candidate = nativeLetters(SongText.cleanTitle(candidateTitle))
+        return candidate.isNotEmpty() && (original.contains(candidate) || candidate.contains(original))
+    }
+
+    /**
+     * 曲名とアーティスト名がおおむね合うか（片方がもう片方を含めばよい）。点数を付ける前の絞り込みに使う。
+     * アーティスト名が分からない曲は、曲名だけでは同じ曲と言えないので合わないことにする。
+     */
     fun roughlySame(title: String, artist: String, candidate: Song): Boolean {
         val a = norm(SongText.cleanTitle(title))
         val b = norm(SongText.cleanTitle(candidate.title))
         if (a.isEmpty() || b.isEmpty()) return false
         val titleOk = a == b || (a.length >= 3 && b.contains(a)) || (b.length >= 3 && a.contains(b))
         val mainArtist = norm(SongText.mainArtist(artist))
-        val artistOk = mainArtist.isEmpty() || norm(candidate.artists).contains(mainArtist) ||
-            norm(candidate.title).contains(mainArtist) || mainArtist.contains(norm(candidate.artists).ifEmpty { "-" })
+        if (mainArtist.isEmpty()) return false
+        val candidateArtists = norm(candidate.artists)
+        val artistOk = candidateArtists.contains(mainArtist) || mainArtist.contains(candidateArtists.ifEmpty { "-" }) ||
+            artistOnlyInTitle(a, mainArtist, b)
         return titleOk && artistOk
+    }
+
+    /**
+     * 投稿者は違うが、曲名に「曲名 - アーティスト」の形でアーティストが入っている動画（レーベルのチャンネルの MV など）か。
+     * 曲名とアーティスト名のほかに多くの文字が残るもの（「【太鼓 創作譜面】曲名 - アーティスト」のような
+     * 別の人が作った動画）は外す。
+     */
+    private fun artistOnlyInTitle(title: String, artist: String, candidateTitle: String): Boolean {
+        if (!candidateTitle.contains(artist)) return false
+        return candidateTitle.replace(title, "").replace(artist, "").length <= 4
     }
 
     /**
@@ -109,6 +145,7 @@ object SongMatch {
             if (c.videoId == original.videoId) continue
             if (!roughlySame(original.title, original.artists, c)) continue
             if (hasExtraVersion(original.title, c.title)) continue
+            if (!sameLanguage(original.title, c.title)) continue
             val lengthScore = durationScore(originalSec, SongText.parseDurationSec(c.durationText), rule) ?: continue
             val score = (if (norm(SongText.cleanTitle(c.title)) == title) 3 else 0) +
                 (if (artist.isNotEmpty() && norm(SongText.mainArtist(c.artists)) == artist) 2 else 0) +

@@ -92,6 +92,8 @@ data class Settings(
     val downloadSort: SongSort = SongSort.AddedReverse,
     /** アプリ内のプレイリストの曲の並べ方。 */
     val localPlaylistSort: SongSort = SongSort.Default,
+    /** YouTube Music のプレイリスト・アルバムの曲の並べ方（browseId ごと）。「デフォルト」のものは入れない。 */
+    val collectionSorts: Map<String, SongSort> = emptyMap(),
     /** 曲ごとの音量の差をなくす（ラウドネスノーマライズ）。 */
     val normalizeVolume: Boolean = true,
     /** 1曲の中の音量の変化を小さくする（小さい所を持ち上げ、大きい所を抑える）。 */
@@ -126,6 +128,8 @@ data class Settings(
     /** 曲の音声を取る順番。 */
     val songSources: List<SourceEntry> = SourceIds.songBuiltins.map { SourceEntry(it) },
     val songAddons: List<SongAddon> = emptyList(),
+    /** 登録されている動画の音声をそのまま流す（MV と音源版の差し替えや、同じ曲の別の動画を探すことをしない）。 */
+    val keepOriginalAudio: Boolean = false,
     /** 起動したときに、新しいバージョンがあるか調べて知らせる。 */
     val checkUpdates: Boolean = true,
     /** 「この版は通知しない」を選んだバージョン（例：v0.10.2）。 */
