@@ -51,7 +51,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -350,9 +349,12 @@ fun KtuneApp(
             }
         }
 
-        /** 曲一覧から1曲選んだとき：その曲から一覧の最後までをキューに入れる。 */
+        /**
+         * 曲一覧から1曲選んだとき：一覧の全曲をキューに入れ、選んだ曲から再生する。
+         * 選んだ曲より前の曲もキューに残るので、「前の曲」で戻れる。
+         */
         fun playFromList(songs: List<Song>, index: Int) {
-            player.playQueue(songs.drop(index), 0)
+            player.playQueue(songs, index)
         }
 
         /** 曲一覧の「再生」「シャッフル」と曲のタップ。シャッフルなら一覧の全曲を並べ替えて入れる。 */
@@ -392,8 +394,15 @@ fun KtuneApp(
                     val p = (page as? Load.Ready)?.value ?: return@LaunchedEffect
                     collectionRoute?.item?.browseId?.let { sharedPlaylistStore.refresh(it, p.title, p.subtitle, p.thumbnailUrl) }
                 }
-                // 開いているプレイリストの曲の並べ方（YouTube Music のプレイリストは画面ごと。最初は「デフォルト」）
-                var collectionSort by rememberSaveable(collectionRoute?.item?.browseId) { mutableStateOf(SongSort.Default) }
+                // 開いているプレイリストの曲の並べ方。プレイリストごとに保存して、次に起動したときも同じ並べ方にする
+                val collectionId = collectionRoute?.item?.browseId
+                val collectionSort = collectionId?.let { appSettings.collectionSorts[it] }?.forPlaylist() ?: SongSort.Default
+                fun setCollectionSort(sort: SongSort) {
+                    val id = collectionId ?: return
+                    settings.update {
+                        it.copy(collectionSorts = if (sort == SongSort.Default) it.collectionSorts - id else it.collectionSorts + (id to sort))
+                    }
+                }
                 val reorderKey = route?.reorderKey()
                 val reordering = reorderingKey != null && reorderingKey == reorderKey
                 LaunchedEffect(reorderKey) { if (reorderingKey != reorderKey) reorderingKey = null }
@@ -492,7 +501,7 @@ fun KtuneApp(
                                             }) else null,
                                             onReorder = if (editable) ({
                                                 // 並べ替えは、YouTube Music に並べてある順（デフォルト）で行う
-                                                collectionSort = SongSort.Default
+                                                setCollectionSort(SongSort.Default)
                                                 reorderingKey = reorderKey
                                             }) else null,
                                         )
@@ -548,7 +557,7 @@ fun KtuneApp(
                                 contentPadding = listPadding,
                                 sortable = route.item.kind != CollectionKind.Album,
                                 sort = collectionSort,
-                                onSortChange = { collectionSort = it },
+                                onSortChange = { setCollectionSort(it) },
                                 reordering = reordering,
                                 onRemoveSong = { song, setVideoId ->
                                     val browseId = route.item.browseId

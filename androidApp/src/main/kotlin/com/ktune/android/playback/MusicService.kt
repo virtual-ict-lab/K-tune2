@@ -509,6 +509,11 @@ private class PlaybackDetailsTracker(
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) update()
+        // 曲を開いたときに音源の情報を取れなかった（通信の失敗など）なら、再生の準備ができたときに取り直す。
+        // そうしないと「詳細」が「読み込み中…」のまま変わらない
+        else if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY &&
+            details.value?.let { it.videoId == player.currentMediaItem?.mediaId && it.stream == null } == true
+        ) update()
         if (events.containsAny(Player.EVENT_TRACKS_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) updateFormat()
     }
 

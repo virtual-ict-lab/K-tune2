@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -121,6 +122,22 @@ fun SongSourcesScreen(
                 onDelete = addon?.let { a -> { deleting = a } },
             )
         }
+        item { SettingsHeader(tr("選び方", "Selection", "طريقة الاختيار", "Elekto")) }
+        item {
+            SwitchRow(
+                tr("登録されている音源をそのまま流す", "Play the saved video as is", "تشغيل الفيديو المحفوظ كما هو", "Ludi la konservitan filmeton tia, kia ĝi estas"),
+                summary = tr(
+                    "オンにすると、プレイリストなどに入っている動画の音声をそのまま再生します。MV を音源版に（音源を MV に）差し替えたり、再生できないときに同じ曲の別の動画を探したりしません",
+                    "When on, the audio of the video in the playlist is played as is. MVs aren't swapped for the audio version (or audio for the MV), and no other video of the same song is searched for when it can't be played",
+                    "عند التفعيل، يُشغَّل صوت الفيديو الموجود في قائمة التشغيل كما هو. لا يُستبدل الفيديو الموسيقي بالنسخة الصوتية (أو العكس)، ولا يُبحث عن فيديو آخر للأغنية نفسها عند تعذّر التشغيل",
+                    "Kiam ŝaltita, la sono de la filmeto en la ludlisto estas ludata tia, kia ĝi estas. Muzikfilmetoj ne estas anstataŭigitaj per la sonversio (aŭ inverse), kaj neniu alia filmeto de la sama kanto estas serĉata, kiam ĝi ne ludeblas",
+                ),
+                icon = Icons.Default.Lock,
+                checked = settings.keepOriginalAudio,
+                onCheckedChange = { v -> onChange { it.copy(keepOriginalAudio = v) } },
+            )
+        }
+        item { SettingsHeader(tr("アドオン", "Add-ons", "الإضافات", "Aldonaĵoj")) }
         item {
             SettingsRow(tr("アドオンを追加", "Add add-on", "إضافة إضافة", "Aldoni aldonaĵon"), summary = tr("音声を返すサーバーの URL を登録します", "Register the URL of a server that returns audio", "سجّل رابط خادم يعيد الصوت", "Registru la URL de servilo, kiu redonas sonon"), icon = Icons.Default.Add, onClick = { adding = true })
         }

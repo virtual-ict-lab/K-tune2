@@ -70,6 +70,58 @@ class SongMatchTest {
     }
 
     @Test
+    fun doesNotPickTranslatedVersionForJapaneseSong() {
+        // 英語表示では日本語の曲名に訳が付く（「アイドル - Idol」）。英語版の「Idol」も含まれてしまうが、選ばない
+        val original = song("orig", "アイドル - Idol", "3:47")
+        val candidates = listOf(song("english", "Idol", "3:46"), song("japanese", "アイドル", "3:34"))
+        assertEquals("japanese", SongMatch.pick(original, candidates, DurationRule.OriginalIsVideo)?.videoId)
+        // 日本語版が見つからなければ、英語版で代わりにしない
+        assertNull(SongMatch.pick(original, candidates.take(1), DurationRule.OriginalIsVideo))
+        // MV の曲名に英語が混じっていても同じ
+        val mvTitle = song("mv", "YOASOBI - Idol / アイドル (Official Music Video)", "3:47")
+        assertEquals("japanese", SongMatch.pick(mvTitle, candidates, DurationRule.OriginalIsVideo)?.videoId)
+    }
+
+    @Test
+    fun languageVersionIsAnotherVersion() {
+        assertTrue(SongMatch.hasExtraVersion("Idol", "Idol (English)"))
+        assertTrue(SongMatch.hasExtraVersion("怪物", "怪物 (英語版)"))
+        assertTrue(!SongMatch.hasExtraVersion("Idol (English)", "Idol (English)"))
+        val original = song("orig", "Monster", "3:30")
+        val candidates = listOf(song("english", "Monster (English Version)", "3:30"), song("plain", "Monster", "3:31"))
+        assertEquals("plain", SongMatch.pick(original, candidates, DurationRule.SameKind)?.videoId)
+    }
+
+    @Test
+    fun keepsMatchingWhenBothHaveJapanese() {
+        val original = song("orig", "【MV】アイドル／YOASOBI 推しの子 OP", "3:47")
+        assertEquals("japanese", SongMatch.pick(original, listOf(song("japanese", "アイドル", "3:34")), DurationRule.OriginalIsVideo)?.videoId)
+    }
+
+    @Test
+    fun doesNotPickFanMadeVideoWithArtistOnlyInTitle() {
+        // issue #13: 年齢制限で元の MV が取れず、別の人が作った太鼓の譜面動画が流れた
+        val original = Song("z_Jl4wOZwvs", "[MV] 回収不能", "アキラブ", durationText = "3:28")
+        val taiko = Song("taiko", "【TaikoNijiiroDondaEx 創作譜面】回収不能 - アキラブ", "しーえす", durationText = "3:39")
+        assertNull(SongMatch.pick(original, listOf(taiko), DurationRule.CandidateIsVideo))
+        // 曲名とアーティスト名だけの動画なら、投稿者が違っても同じ曲とみなす
+        val label = Song("label", "アキラブ - 回収不能", "Some Label", durationText = "3:30")
+        assertEquals("label", SongMatch.pick(original, listOf(taiko, label), DurationRule.CandidateIsVideo)?.videoId)
+    }
+
+    @Test
+    fun doesNotMatchWithoutArtist() {
+        // issue #13: 投稿者名が記号だけの動画で、曲名が同じ別の人の曲が流れた
+        val original = Song("F3LCPNIg25M", "Chocolate Planet (feat. 妃苺)", "\u034d", durationText = "3:13")
+        val other = Song("other", "Chocolate Planet", "Kuku Dokei", durationText = "3:24")
+        assertNull(SongMatch.pick(original, listOf(other), DurationRule.OriginalIsVideo))
+        // 曲名が英語だけでも同じ（アーティスト名が分からなければ差し替えない）
+        val english = original.copy(title = "Chocolate Planet")
+        assertNull(SongMatch.pick(english, listOf(other), DurationRule.OriginalIsVideo))
+        assertNull(SongMatch.pick(english.copy(artists = ""), listOf(other), DurationRule.OriginalIsVideo))
+    }
+
+    @Test
     fun prefersExactTitle() {
         val original = song("orig", "ハルカ", "4:04")
         val candidates = listOf(song("two", "ハルカ 2", "4:04"), song("plain", "ハルカ", "4:04"))

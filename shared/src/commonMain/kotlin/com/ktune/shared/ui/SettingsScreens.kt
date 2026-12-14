@@ -209,7 +209,8 @@ fun SettingsScreen(
         item {
             SettingsRow(
                 tr("曲の取得元", "Song sources", "مصادر الأغاني", "Fontoj de kantoj"),
-                summary = settings.songSourceOrder.filter { it.enabled }.joinToString(" → ") { settings.songSourceLabel(it.id) }.ifBlank { tr("すべてオフ", "All off", "الكل متوقف", "Ĉiuj malŝaltitaj") },
+                summary = settings.songSourceOrder.filter { it.enabled }.joinToString(" → ") { settings.songSourceLabel(it.id) }.ifBlank { tr("すべてオフ", "All off", "الكل متوقف", "Ĉiuj malŝaltitaj") } +
+                    if (settings.keepOriginalAudio) tr("（登録されている音源をそのまま流す）", " (play the saved video as is)", " (تشغيل الفيديو المحفوظ كما هو)", " (ludi la konservitan filmeton tia, kia ĝi estas)") else "",
                 icon = Icons.Default.Source,
                 onClick = onOpenSongSources,
             )

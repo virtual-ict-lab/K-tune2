@@ -29,6 +29,7 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.models.YouTubeClient
 import io.ktor.client.HttpClient
@@ -315,7 +316,7 @@ class YouTubeMusic(
     // ---------- 再生URLの解決 ----------
 
     // 曲IDと音質ごとに覚えておく（再生とダウンロードで音質が違うことがある）
-    private data class StreamKey(val videoId: String, val quality: StreamQuality, val sources: String)
+    private data class StreamKey(val videoId: String, val quality: StreamQuality, val sources: String, val keepOriginal: Boolean)
     private val streamCache = LruCache<StreamKey, ResolvedStream>(100)
     private val inFlight = mutableMapOf<StreamKey, Deferred<ResolvedStream>>()
     private val streamMutex = Mutex()
@@ -342,7 +343,8 @@ class YouTubeMusic(
     suspend fun resolveStream(videoId: String, requested: StreamQuality = qualityProvider()): ResolvedStream {
         val quality = effectiveQuality(requested)
         val sources = songSourcesProvider()
-        val key = StreamKey(videoId, quality, sources.joinToString(",") { it.signature })
+        val keepOriginal = keepOriginalProvider()
+        val key = StreamKey(videoId, quality, sources.joinToString(",") { it.signature }, keepOriginal)
         val job = streamMutex.withLock {
             val now = Clock.System.now().toEpochMilliseconds()
             streamCache[key]
@@ -353,7 +355,7 @@ class YouTubeMusic(
                 // 頼んだ側の後始末に任せると、取り消されたときに終わった取得が残り、
                 // 古い失敗や期限切れの URL を次に頼んだ人へ返してしまう。
                 try {
-                    resolveFromSources(videoId, quality, sources).also { resolved ->
+                    resolveFromSources(videoId, quality, sources, keepOriginal).also { resolved ->
                         streamMutex.withLock { streamCache[key] = resolved }
                     }
                 } finally {
@@ -379,6 +381,9 @@ class YouTubeMusic(
     /** 曲の音声を取る順番（設定の「曲の取得元」で有効なもの）。 */
     var songSourcesProvider: () -> List<StreamSource> = { listOf(StreamSource.YouTubeMusic, StreamSource.YouTube) }
 
+    /** 登録されている動画の音声をそのまま流すか（設定の「登録されている音源をそのまま流す」）。 */
+    var keepOriginalProvider: () -> Boolean = { false }
+
     /** 曲名やアーティスト名（アドオンや、音源版・MV版を探すのに使う）。再生キューに入れた曲を覚えておく。 */
     private val songHints = LruCache<String, Song>(1000)
 
@@ -391,7 +396,12 @@ class YouTubeMusic(
     private val addonClient = SongAddonClient(httpClient)
 
     /** 取得元を順番に試す。 */
-    private suspend fun resolveFromSources(videoId: String, quality: StreamQuality, sources: List<StreamSource>): ResolvedStream {
+    private suspend fun resolveFromSources(
+        videoId: String,
+        quality: StreamQuality,
+        sources: List<StreamSource>,
+        keepOriginal: Boolean,
+    ): ResolvedStream {
         if (sources.isEmpty()) error(tr("曲の取得元がすべてオフになっています（設定 → 曲の取得元）", "All song sources are turned off (Settings → Song sources)", "كل مصادر الأغاني متوقفة (الإعدادات ← مصادر الأغاني)", "Ĉiuj fontoj de kantoj estas malŝaltitaj (Agordoj → Fontoj de kantoj)"))
         val hint = streamMutex.withLock { songHints[videoId] }
         var original: Result<YouTubeAudio>? = null
@@ -404,8 +414,11 @@ class YouTubeMusic(
                     StreamSource.YouTubeMusic, StreamSource.YouTube -> {
                         val wantSong = source == StreamSource.YouTubeMusic
                         val base = runCatchingCancellable { original() }.getOrNull()
-                        if (base != null && base.isSong(wantSong)) {
+                        if (base != null && (keepOriginal || base.isSong(wantSong))) {
                             base.stream
+                        } else if (keepOriginal) {
+                            // 別の動画では代わりにしない。取れなかった理由をそのまま伝える
+                            original().stream
                         } else {
                             // 曲そのものが求める版でなければ、同じ曲の音源版・MV版を探す
                             val info = hint ?: base?.asSong(videoId) ?: error(tr("曲の情報がありません", "No song details", "لا توجد تفاصيل للأغنية", "Neniuj detaloj pri la kanto"))
@@ -424,7 +437,12 @@ class YouTubeMusic(
                     videoId = videoId,
                     quality = quality.name,
                     sourceId = source.id,
-                    sourceLabel = source.label,
+                    // そのまま流す設定なら、どの取得元でも登録されている動画の音声
+                    sourceLabel = if (keepOriginal && source !is StreamSource.Addon) {
+                        tr("登録されている動画", "Saved video", "الفيديو المحفوظ", "Konservita filmeto")
+                    } else {
+                        source.label
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -531,16 +549,20 @@ class YouTubeMusic(
     private suspend fun extractYouTubeStream(videoId: String, quality: StreamQuality): YouTubeAudio {
         val excluded = mutableSetOf<String>()
         repeat(3) {
-            val stream = extractor.extract(
-                videoId = videoId,
-                hints = ContentHints(wantVideo = false),
-                excludedClients = excluded,
-                audioQuality = when (quality) {
-                    StreamQuality.High -> AudioQuality.HIGH
-                    StreamQuality.Auto -> AudioQuality.AUTO
-                    StreamQuality.Low -> AudioQuality.LOW
-                },
-            ) ?: error(tr("再生できるストリームが見つかりませんでした", "No playable stream found", "لم يُعثر على بث قابل للتشغيل", "Neniu ludebla fluo troviĝis"))
+            val stream = try {
+                extractor.extract(
+                    videoId = videoId,
+                    hints = ContentHints(wantVideo = false),
+                    excludedClients = excluded,
+                    audioQuality = when (quality) {
+                        StreamQuality.High -> AudioQuality.HIGH
+                        StreamQuality.Auto -> AudioQuality.AUTO
+                        StreamQuality.Low -> AudioQuality.LOW
+                    },
+                )
+            } catch (e: StreamResolveException) {
+                throw IllegalStateException(describeFailure(e), e)
+            } ?: error(tr("再生できるストリームが見つかりませんでした", "No playable stream found", "لم يُعثر على بث قابل للتشغيل", "Neniu ludebla fluo troviĝis"))
 
             // SABR方式（独自の分割配信）はまだ未対応なので、別のクライアントで取り直す
             if (stream.sabrBootstrap != null || stream.audioUrl.isBlank()) {
@@ -566,6 +588,18 @@ class YouTubeMusic(
             ), meta?.musicVideoType, meta?.title, meta?.author, meta?.durationSeconds)
         }
         error(tr("対応している形式のストリームが見つかりませんでした", "No stream in a supported format found", "لم يُعثر على بث بتنسيق مدعوم", "Neniu fluo en subtenata formato troviĝis"))
+    }
+
+    /**
+     * 取得の失敗に、実際に問い合わせた方式ごとの結果を添える（例: 「VISIONOS=playability:LOGIN_REQUIRED」）。
+     * 回線によって YouTube の答えが変わることがあり、メッセージだけでは原因がわからないため。
+     */
+    private fun describeFailure(e: StreamResolveException): String {
+        val tried = e.diagnostics?.attempts.orEmpty()
+            .filterNot { it.outcome.startsWith("selection:") }
+            .map { "${it.clientName}=${it.outcome}" }
+            .distinct()
+        return if (tried.isEmpty()) e.message.orEmpty() else "${e.message} (${tried.joinToString(", ")})"
     }
 
     /** URLの期限切れ（HTTP 403など）のときに呼び、次回は取り直す。 */

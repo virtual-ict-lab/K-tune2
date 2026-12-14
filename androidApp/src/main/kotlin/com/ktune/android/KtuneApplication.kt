@@ -81,6 +81,7 @@ class KtuneApplication : Application() {
                 highQualityAllowedProvider = { !settings.state.value.highQualityUnsupported }
                 // 曲・歌詞の取得元は設定の順番で試す
                 songSourcesProvider = { settings.state.value.streamSources() }
+                keepOriginalProvider = { settings.state.value.keepOriginalAudio }
                 lyricsSourcesProvider = { settings.state.value.lyricsSourceOrder.filter { it.enabled }.map { it.id } }
                 preferSyncedLyricsProvider = { settings.state.value.preferSyncedLyrics }
                 applySession(accountStore.active?.session)
