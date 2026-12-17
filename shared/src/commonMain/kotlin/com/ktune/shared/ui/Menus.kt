@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.SaveAlt
@@ -52,6 +53,8 @@ interface SongActions {
     fun download(songs: List<Song>) = Unit
     fun addToPlaylist(songs: List<Song>) = Unit
     fun removeDownload(song: Song) = Unit
+    /** 曲のアーティストの曲一覧を開く。 */
+    fun openArtist(song: Song) = Unit
 }
 
 val LocalSongActions = staticCompositionLocalOf<SongActions> {
@@ -81,6 +84,7 @@ fun SongMenuButton(
         MenuItem(tr("次に再生", "Play next", "تشغيل التالي", "Ludi poste"), Icons.AutoMirrored.Filled.PlaylistPlay) { open = false; actions.playNext(listOf(song)) }
         MenuItem(tr("再生キューに追加", "Add to queue", "إضافة إلى قائمة التشغيل", "Aldoni al la vico"), Icons.AutoMirrored.Filled.PlaylistAdd) { open = false; actions.addToQueue(listOf(song)) }
         MenuItem(tr("プレイリストに追加", "Add to playlist", "إضافة إلى قائمة", "Aldoni al ludlisto"), Icons.Default.LibraryAdd) { open = false; actions.addToPlaylist(listOf(song)) }
+        MenuItem(openArtistLabel(), Icons.Default.Person) { open = false; actions.openArtist(song) }
         onRemoveFromPlaylist?.let { remove ->
             MenuItem(tr("このプレイリストから削除", "Remove from this playlist", "إزالة من هذه القائمة", "Forigi el ĉi tiu ludlisto"), Icons.Default.PlaylistRemove) { open = false; remove() }
         }
@@ -98,6 +102,8 @@ fun SongMenuButton(
         MenuItem(tr("曲の情報", "Song info", "معلومات الأغنية", "Informoj pri la kanto"), Icons.Default.Info) { open = false; actions.showInfo(song) }
     }
 }
+
+internal fun openArtistLabel() = tr("アーティストの曲を見る", "View artist's songs", "عرض أغاني الفنان", "Vidi kantojn de la artisto")
 
 /** プレイリスト画面右上のケバブメニュー。 */
 @Composable

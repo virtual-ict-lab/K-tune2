@@ -1,7 +1,7 @@
 package com.ktune.shared.youtube
 
-// 「=w120-h120-l90-rj」（ジャケット）や「=s108-c-k-c0x00ffffff-no-rj」（アカウント・アーティストの画像）
-private val googleSize = Regex("""=(w\d+-h\d+|s\d+)[^/=]*$""")
+// 「=w120-h120-l90-rj」（ジャケット）や「=s108-c-k-c0x00ffffff-no-rj」（アカウント・アーティストの画像）、「=w544-c-h544-k-c0x00ffffff-no-l90-rj」（個人のチャンネルの画像）
+private val googleSize = Regex("""=(w\d+|s\d+)[^/=]*$""")
 private val ytimgQuality = Regex("""/(default|mqdefault|hqdefault|sddefault|maxresdefault|hq720)(\.jpg|\.webp)""")
 
 /**

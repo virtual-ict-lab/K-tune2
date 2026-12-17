@@ -71,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -242,8 +243,13 @@ fun NowPlayingScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
+                // 押すとアーティストの曲一覧を開く
+                val actions = LocalSongActions.current
                 MarqueeText(
                     song.artists,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = song.artists.isNotBlank(), onClickLabel = openArtistLabel()) { actions.openArtist(song) }
+                        .padding(vertical = 4.dp),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -681,6 +687,7 @@ private fun QueuePanel(state: PlayerState, controller: PlayerController, onMessa
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            SongMenuButton(entry.song)
                             if (entry.key != currentKey) {
                                 IconButton(onClick = { controller.removeQueueItem(index) }) {
                                     Icon(Icons.Default.Close, contentDescription = tr("キューから削除", "Remove from queue", "إزالة من قائمة التشغيل", "Forigi el la vico"), tint = MaterialTheme.colorScheme.onSurfaceVariant)

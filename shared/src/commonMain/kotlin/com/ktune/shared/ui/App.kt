@@ -62,6 +62,8 @@ import com.ktune.shared.download.Downloads
 import com.ktune.shared.i18n.I18n
 import com.ktune.shared.i18n.Tr
 import com.ktune.shared.i18n.tr
+import com.ktune.shared.model.ArtistLink
+import com.ktune.shared.model.ArtistShelf
 import com.ktune.shared.model.AccountInfo
 import com.ktune.shared.model.CollectionKind
 import com.ktune.shared.model.CollectionPage
@@ -94,6 +96,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -108,7 +111,15 @@ private enum class Tab(private val labelTr: Tr, val icon: ImageVector) {
 
 /** タブの上に重ねて開く画面。 */
 private sealed interface Route {
-    data class Collection(val item: MusicItem.CollectionItem) : Route
+    /** [fromPlayer] なら再生画面から開いたもので、戻ると再生画面に戻る。 */
+    data class Collection(
+        val item: MusicItem.CollectionItem,
+        val fromPlayer: Boolean = false,
+        /** アーティストの画面の中身と位置。アルバムなどを開いて戻ったとき、読み込み直さずに元の位置から見せる。 */
+        val artistState: ArtistPageState = ArtistPageState(),
+    ) : Route
+    /** アーティストの画面の棚の「すべて表示」。 */
+    data class Shelf(val shelf: ArtistShelf, val state: ShelfState = ShelfState()) : Route
     data object Account : Route
     data object Settings : Route
     data object Equalizer : Route
@@ -200,6 +211,22 @@ fun KtuneApp(
             nowPlayingOpen = true
         }
         var infoSong by remember { mutableStateOf<Song?>(null) }
+        // アーティストが何人もいる曲で、どのアーティストを開くか選んでいる
+        var choosingArtist by remember { mutableStateOf<List<ArtistLink>?>(null) }
+        var artistJob by remember { mutableStateOf<Job?>(null) }
+        fun openArtistPage(artist: ArtistLink) {
+            // もう開いているアーティストなら、重ねて開かない
+            if ((stack.lastOrNull() as? Route.Collection)?.item?.browseId != artist.browseId) {
+                val item = MusicItem.CollectionItem(artist.browseId, artist.name, "", null, CollectionKind.Artist)
+                stack += Route.Collection(item, fromPlayer = nowPlayingOpen)
+            }
+            nowPlayingOpen = false
+        }
+        /** 1つ前の画面に戻る。 */
+        fun goBack() {
+            val closed = stack.removeLastOrNull()
+            if (closed is Route.Collection && closed.fromPlayer) openNowPlaying()
+        }
 
         val (home, retryHome) = rememberLoad(session, I18n.language) { youTube.home() }
         val libraryLoad = rememberRefreshableLoad(session) { if (session != null) youTube.libraryPlaylists() else emptyList() }
@@ -220,7 +247,7 @@ fun KtuneApp(
         /** [page] とその続きの全曲。続きを取れなかったときは取れた分だけ返し、覚えない（次に開いたとき取り直す）。 */
         fun allSongsAsync(browseId: String, page: suspend () -> CollectionPage?): Deferred<List<Song>> = scope.async {
             val first = page() ?: return@async emptyList()
-            val rest = runCatchingCancellable { youTube.collectionRest(first.continuation) }
+            val rest = runCatchingCancellable { youTube.collectionRest(first) }
             if (rest.isFailure && fullLists[browseId] === coroutineContext[Job]) fullLists.removeIf { it == browseId }
             (first.songs + rest.getOrDefault(emptyList())).distinctBy { it.videoId }
         }
@@ -342,6 +369,28 @@ fun KtuneApp(
                     if (songs.isNotEmpty()) playlistDialogs.adding = songs
                 }
 
+                override fun openArtist(song: Song) {
+                    artistJob?.cancel()
+                    artistJob = scope.launch {
+                        // すぐに見つからないときだけ、調べていることを伝える
+                        val notice = launch {
+                            delay(700)
+                            toast(tr("アーティストを調べています…", "Looking up the artist…", "جارٍ البحث عن الفنان…", "Serĉante la artiston…"))
+                        }
+                        // 共有フォルダの曲には、アーティストのページがない
+                        val result = runCatchingCancellable { if (SmbSongs.isSmb(song.videoId)) emptyList() else youTube.songArtists(song.videoId) }
+                        // 「調べています」を出していたら、結果が出たので消す
+                        if (notice.isCompleted) snackbar.currentSnackbarData?.dismiss() else notice.cancel()
+                        val artists = result.getOrNull()
+                        when {
+                            artists == null -> toast(tr("アーティストを調べられませんでした。通信状態を確かめてください", "Couldn't look up the artist. Check your connection", "تعذّر البحث عن الفنان. تحقّق من الاتصال", "Ne eblis serĉi la artiston. Kontrolu la konekton"))
+                            artists.isEmpty() -> toast(tr("この曲のアーティストのページは見つかりませんでした", "No artist page found for this song", "لم يُعثر على صفحة فنان لهذه الأغنية", "Neniu artista paĝo trovita por ĉi tiu kanto"))
+                            artists.size == 1 -> openArtistPage(artists.single())
+                            else -> choosingArtist = artists
+                        }
+                    }
+                }
+
                 override fun removeDownload(song: Song) {
                     platform.downloads?.remove(listOf(song.videoId))
                     toast(tr("ダウンロードを削除しました", "Download removed", "أُزيل التنزيل", "Elŝuto forigita"))
@@ -377,7 +426,7 @@ fun KtuneApp(
             when {
                 nowPlayingOpen -> nowPlayingOpen = false
                 reorderingKey != null -> reorderingKey = null
-                else -> stack.removeLastOrNull()
+                else -> goBack()
             }
         }
 
@@ -387,7 +436,9 @@ fun KtuneApp(
                 // 開いているプレイリストの読み込み結果（上部バーのメニューでも使う）
                 val collectionRoute = route as? Route.Collection
                 val (page, retryPage) = rememberLoad(collectionRoute?.item?.browseId, session) {
-                    collectionRoute?.let { youTube.collection(it.item.browseId) }
+                    collectionRoute?.let { r ->
+                        r.artistState.page ?: youTube.collection(r.item.browseId).also { if (it.artist != null) r.artistState.page = it }
+                    }
                 }
                 // 「共有」のプレイリストを開いたら、一覧に出す名前・画像も今の内容にする
                 LaunchedEffect(page) {
@@ -417,8 +468,22 @@ fun KtuneApp(
                     }
                 }
 
+                /** 開いている一覧の曲を再生する。画面にまだ出ていない残りの曲も、裏で取得してキューの後ろに足す。 */
+                fun playCollection(songs: List<Song>, index: Int) {
+                    playFromList(songs, index)
+                    val r = collectionRoute ?: return
+                    val p = (page as? Load.Ready)?.value ?: return
+                    if (p.continuation == null && p.artist?.allSongsId == null) return
+                    scope.launch {
+                        val all = fullSongs(r.item.browseId, p).await()
+                        val queued = songs.mapTo(HashSet()) { it.videoId }
+                        player.addToQueue(all.filterNot { it.videoId in queued })
+                    }
+                }
+
                 Scaffold(
-                    snackbarHost = { SnackbarHost(snackbar) },
+                    // 再生画面を開いているあいだは、その上に出す（下に隠れて見えないため）
+                    snackbarHost = { if (!nowPlayingOpen) SnackbarHost(snackbar) },
                     topBar = {
                         if (route != null) {
                             TopAppBar(
@@ -433,7 +498,7 @@ fun KtuneApp(
                                     )
                                 },
                                 navigationIcon = {
-                                    IconButton(onClick = { stack.removeLastOrNull() }) {
+                                    IconButton(onClick = ::goBack) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("戻る", "Back", "رجوع", "Reen"))
                                     }
                                 },
@@ -535,24 +600,37 @@ fun KtuneApp(
                     val content = Modifier.padding(top = padding.calculateTopPadding())
                     val listPadding = PaddingValues(bottom = padding.calculateBottomPadding())
                     Box(content) {
+                        val artistPage = (page as? Load.Ready)?.value?.takeIf { it.artist != null }
                         when (route) {
-                            is Route.Collection -> CollectionScreen(
+                            is Route.Shelf -> ShelfScreen(
+                                shelf = route.shelf,
+                                state = route.state,
+                                load = youTube::shelfItems,
+                                onItemClick = { item, items -> openItem(item, items) },
+                                contentPadding = listPadding,
+                            )
+                            is Route.Collection -> if (artistPage != null) ArtistScreen(
+                                page = artistPage,
+                                state = route.artistState,
+                                currentVideoId = playerState.current?.videoId,
+                                onPlayAll = { shuffle -> withFullSongs { player.playQueue(it, 0, shuffle) } },
+                                onPlaySong = { index -> playCollection(artistPage.songs, index) },
+                                onItemClick = { item, items -> openItem(item, items) },
+                                onShowAll = { shelf ->
+                                    val more = shelf.more
+                                    stack += if (more?.isPlaylist == true) {
+                                        Route.Collection(MusicItem.CollectionItem(more.browseId, shelf.title, artistPage.title, null, CollectionKind.Playlist))
+                                    } else {
+                                        Route.Shelf(shelf)
+                                    }
+                                },
+                                contentPadding = listPadding,
+                            ) else CollectionScreen(
                                 load = page.mapReady { it ?: CollectionPage("", "", null, emptyList(), null) },
                                 onRetry = retryPage,
                                 loadMore = youTube::collectionMore,
                                 currentVideoId = playerState.current?.videoId,
-                                onPlaySongs = { songs, index ->
-                                    playFromList(songs, index)
-                                    // 画面にまだ出ていない続きの曲も、裏で取得してキューの後ろに足す
-                                    val p = (page as? Load.Ready)?.value ?: return@CollectionScreen
-                                    if (p.continuation != null) {
-                                        scope.launch {
-                                            val all = fullSongs(route.item.browseId, p).await()
-                                            val queued = songs.mapTo(HashSet()) { it.videoId }
-                                            player.addToQueue(all.filterNot { it.videoId in queued })
-                                        }
-                                    }
-                                },
+                                onPlaySongs = ::playCollection,
                                 onPlayAll = { shuffle -> withFullSongs { player.playQueue(it, 0, shuffle) } },
                                 contentPadding = listPadding,
                                 sortable = route.item.kind != CollectionKind.Album,
@@ -741,6 +819,11 @@ fun KtuneApp(
                     }
                 }
 
+                if (nowPlayingOpen) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+
+                choosingArtist?.let { artists ->
+                    ArtistChoiceDialog(artists, onSelect = ::openArtistPage, onDismiss = { choosingArtist = null })
+                }
                 infoSong?.let { song ->
                     SongInfoDialog(
                         song,
@@ -947,6 +1030,7 @@ private fun Route.reorderKey(): String? = when (this) {
 /** 上部バーに出す画面の題名。 */
 private fun Route.title(playlistName: (String) -> String?, serverName: (String) -> String?): String = when (this) {
     is Route.Collection -> item.title
+    is Route.Shelf -> shelf.title
     Route.Account -> tr("アカウントの管理", "Manage accounts", "إدارة الحسابات", "Administri kontojn")
     Route.Settings -> tr("設定", "Settings", "الإعدادات", "Agordoj")
     Route.Equalizer -> tr("イコライザー・バランス", "Equalizer & balance", "المعادل والتوازن", "Egaligilo kaj balanco")

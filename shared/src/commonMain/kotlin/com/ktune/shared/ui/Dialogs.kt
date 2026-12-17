@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -17,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ktune.shared.i18n.tr
+import com.ktune.shared.model.ArtistLink
 
 /** 「〜しますか？」と確かめるダイアログ。[onConfirm] の前に、閉じる処理（[onDismiss]）も呼ぶ。 */
 @Composable
@@ -72,5 +75,26 @@ fun <T> ChoiceDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(tr("閉じる", "Close", "إغلاق", "Fermi")) } },
+    )
+}
+
+/** アーティストが何人もいる曲で、どのアーティストの曲を見るか選ぶダイアログ。選んだらすぐ閉じる。 */
+@Composable
+fun ArtistChoiceDialog(artists: List<ArtistLink>, onSelect: (ArtistLink) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(openArtistLabel()) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                artists.forEach { artist ->
+                    Text(
+                        artist.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().clickable { onDismiss(); onSelect(artist) }.padding(vertical = 12.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("キャンセル", "Cancel", "إلغاء", "Nuligi")) } },
     )
 }

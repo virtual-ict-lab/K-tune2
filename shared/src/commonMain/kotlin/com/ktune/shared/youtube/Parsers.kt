@@ -2,11 +2,15 @@ package com.ktune.shared.youtube
 
 import com.ktune.shared.i18n.tr
 import com.ktune.shared.model.AccountInfo
+import com.ktune.shared.model.ArtistDetails
+import com.ktune.shared.model.ArtistLink
+import com.ktune.shared.model.ArtistShelf
 import com.ktune.shared.model.CollectionChunk
 import com.ktune.shared.model.CollectionKind
 import com.ktune.shared.model.CollectionPage
 import com.ktune.shared.model.HomeSection
 import com.ktune.shared.model.MusicItem
+import com.ktune.shared.model.ShelfMore
 import com.ktune.shared.model.Song
 import kotlinx.serialization.json.JsonElement
 
@@ -51,15 +55,15 @@ internal object Parsers {
         }
         // 1件ずつ並ぶ形式（2025年以降）
         val loose = root.findAll("itemSectionRenderer").flatMap { it["contents"].array.mapNotNull(::item) }
-        if (loose.isNotEmpty()) sections += HomeSection(tr("検索結果", "Results", "النتائج", "Rezultoj"), loose.distinctBy { it.key })
+        if (loose.isNotEmpty()) sections += HomeSection(tr("検索結果", "Results", "النتائج", "Rezultoj"), loose.distinctBy(::idOf))
         return sections
     }
 
-    private val MusicItem.key: String
-        get() = when (this) {
-            is MusicItem.SongItem -> song.videoId
-            is MusicItem.CollectionItem -> browseId
-        }
+    /** 同じものが2回出ないように見分けるための ID。 */
+    fun idOf(item: MusicItem): String = when (item) {
+        is MusicItem.SongItem -> item.song.videoId
+        is MusicItem.CollectionItem -> item.browseId
+    }
 
     fun searchSuggestions(root: JsonElement): List<String> =
         root.findAll("searchSuggestionRenderer").mapNotNull { it["suggestion"].text }.distinct()
@@ -118,6 +122,54 @@ internal object Parsers {
         )
     }
 
+    /** アーティスト（または個人のチャンネル）のページ。アーティストのページでなければ null。 */
+    fun artistPage(root: JsonElement): CollectionPage? {
+        val header = ARTIST_HEADER_KEYS.firstNotNullOfOrNull { root.findFirst(it) } ?: return null
+        val songShelf = root.findFirst("musicShelfRenderer")
+        val topSongs = songShelf["contents"].array.mapNotNull { it["musicResponsiveListItemRenderer"]?.let(::listItemSong) }
+        val shelves = root.findAll("musicCarouselShelfRenderer").map(::artistShelf).filter { it.items.isNotEmpty() }
+        // 個人のチャンネルには曲の棚がないので、「再生」では並んでいる動画を流す
+        val songs = topSongs.ifEmpty { shelves.flatMap { it.items }.filterIsInstance<MusicItem.SongItem>().map { it.song } }
+        val more = songShelf["bottomEndpoint"] ?: songShelf["title"]["runs"][0]["navigationEndpoint"]
+        return CollectionPage(
+            title = header["title"].text.orEmpty(),
+            subtitle = header["monthlyListenerCount"].text.orEmpty(),
+            // チャンネルは、横長の背景ではなく丸いアイコンのほうを使う
+            thumbnailUrl = header["foregroundThumbnail"].bestThumbnail() ?: header["thumbnail"].bestThumbnail(),
+            songs = songs.distinctBy { it.videoId },
+            continuation = null,
+            artist = ArtistDetails(
+                songsTitle = songShelf["title"].text.orEmpty().takeIf { topSongs.isNotEmpty() },
+                allSongsId = more["browseEndpoint"]["browseId"].str?.takeIf { it.startsWith("VL") },
+                shelves = shelves,
+            ),
+        )
+    }
+
+    private fun artistShelf(shelf: JsonElement): ArtistShelf {
+        val header = shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]
+        val more = header["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["browseEndpoint"]
+        return ArtistShelf(
+            title = header["title"].text.orEmpty(),
+            items = shelf["contents"].array.mapNotNull(::item).filter(::canOpen),
+            // アルバムなどの一覧（MPAD…）と、動画のプレイリスト（VL…）だけ。
+            // ほか（ライブなど）と、個人のチャンネルの全動画（VLUU…）は、未ログインでは開いても中身が空
+            more = more["browseId"].str
+                ?.takeIf { it.startsWith("MPAD") || (it.startsWith("VL") && !it.startsWith("VLUU")) }
+                ?.let { ShelfMore(it, more["params"].str) },
+        )
+    }
+
+    /** 棚の「すべて表示」で開く、カードの一覧。 */
+    fun shelfItems(root: JsonElement): List<MusicItem> =
+        root.findAll("musicTwoRowItemRenderer").mapNotNull(::twoRow).filter(::canOpen)
+
+    /** アプリで開けるものか。ポッドキャストなどは開いても曲の一覧にならないので除く。 */
+    private fun canOpen(item: MusicItem): Boolean = when (item) {
+        is MusicItem.SongItem -> true
+        is MusicItem.CollectionItem -> item.kind != CollectionKind.Other
+    }
+
     /** 続きの読み込み（continuation）レスポンスから曲を取り出す。 */
     fun collectionContinuation(root: JsonElement): CollectionChunk {
         val (songs, setVideoIds) = songsWithSetVideoIds(root.findAll("musicResponsiveListItemRenderer"))
@@ -162,6 +214,19 @@ internal object Parsers {
             )
         }
 
+    /** 「次に再生」のレスポンスから、曲のアーティストのうちページを開けるものを取り出す。名前だけでページのない人は入らない。 */
+    fun songArtists(root: JsonElement, videoId: String): List<ArtistLink> {
+        val panels = root.findAll("playlistPanelVideoRenderer")
+        val song = panels.firstOrNull { it["videoId"].str == videoId } ?: panels.firstOrNull()
+        return song["longBylineText"]["runs"].array
+            .filter { pageTypeOf(it) in ARTIST_PAGES }
+            .mapNotNull { run ->
+                val id = run["navigationEndpoint"]["browseEndpoint"]["browseId"].str ?: return@mapNotNull null
+                ArtistLink(id, run["text"].str.orEmpty())
+            }
+            .distinctBy { it.browseId }
+    }
+
     // ---------- アカウント ----------
 
     fun account(root: JsonElement): AccountInfo? {
@@ -191,7 +256,7 @@ internal object Parsers {
         val nav = r["navigationEndpoint"]
         nav["watchEndpoint"]?.get("videoId").str?.let { videoId ->
             return MusicItem.SongItem(
-                Song(videoId = videoId, title = title, artists = subtitle, thumbnailUrl = thumbnail),
+                Song(videoId = videoId, title = title, artists = artistNames(r["subtitle"]), thumbnailUrl = thumbnail),
             )
         }
         val browse = nav["browseEndpoint"] ?: return null
@@ -207,17 +272,7 @@ internal object Parsers {
         val title = columns.getOrNull(0).text ?: return null
         val runs = columns.drop(1).flatMap { it?.get("runs").array }
 
-        val artistRuns = runs.filter { pageTypeOf(it) in ARTIST_PAGES }
-        val artists = if (artistRuns.isNotEmpty()) {
-            artistRuns.joinToString(", ") { it["text"].str.orEmpty() }
-        } else {
-            // 「曲 • アーティスト • 3:21」のような形式から、それらしい部分を取る
-            columns.getOrNull(1).text.orEmpty()
-                .split(" • ").map { it.trim() }
-                .filterNot { durationPattern.matches(it) || it in TYPE_LABELS }
-                .firstOrNull()
-                .orEmpty()
-        }
+        val artists = artistNames(columns.getOrNull(1), runs)
         val album = runs.firstOrNull { pageTypeOf(it) == ALBUM_PAGE }?.get("text").str
         val duration = r["fixedColumns"].array.firstOrNull()?.findFirst("text").text
             ?: runs.mapNotNull { it["text"].str }.firstOrNull { durationPattern.matches(it.trim()) }
@@ -230,6 +285,21 @@ internal object Parsers {
             durationText = duration,
             thumbnailUrl = r["thumbnail"].bestThumbnail(),
         )
+    }
+
+    /**
+     * 曲の説明の行から、アーティスト名だけを取り出す。「=LOVE • 再生回数 1億 回」のような行の、再生回数などは入れない。
+     * [runs] はアーティストのページへのリンクを探す範囲。
+     */
+    private fun artistNames(line: JsonElement?, runs: List<JsonElement> = line["runs"].array): String {
+        val linked = runs.filter { pageTypeOf(it) in ARTIST_PAGES }
+        if (linked.isNotEmpty()) return linked.joinToString(", ") { it["text"].str.orEmpty() }
+        // リンクがなければ、「曲 • アーティスト • 3:21」のような形式から、それらしい部分を取る
+        return line.text.orEmpty()
+            .split(" • ").map { it.trim() }
+            .filterNot { durationPattern.matches(it) || it in TYPE_LABELS }
+            .firstOrNull()
+            .orEmpty()
     }
 
     private fun listItemCollection(r: JsonElement): MusicItem.CollectionItem? {
@@ -261,6 +331,9 @@ internal object Parsers {
         "曲", "動画", "アルバム", "シングル", "EP", "アーティスト", "プレイリスト", "エピソード", "ポッドキャスト",
         "Song", "Video", "Album", "Single", "Artist", "Playlist", "Episode", "Podcast",
     )
+
+    /** アーティストのページと、個人のチャンネルのページの見出し。 */
+    private val ARTIST_HEADER_KEYS = listOf("musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer")
 
     private val HEADER_KEYS = listOf(
         "musicResponsiveHeaderRenderer",

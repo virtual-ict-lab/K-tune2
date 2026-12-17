@@ -14,6 +14,14 @@ class ThumbnailsTest {
     }
 
     @Test
+    fun channelImagesAreResized() {
+        assertEquals(
+            "https://yt3.googleusercontent.com/abc=w525-h525-l90-rj",
+            thumbnailUrl("https://yt3.googleusercontent.com/abc=w544-c-h544-k-c0x00ffffff-no-l90-rj", 525),
+        )
+    }
+
+    @Test
     fun videoThumbnailsPickQualityAndDropQuery() {
         assertEquals(
             "https://i.ytimg.com/vi/abc/default.jpg",

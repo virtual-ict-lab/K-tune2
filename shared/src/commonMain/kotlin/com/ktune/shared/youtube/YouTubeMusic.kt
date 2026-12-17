@@ -6,6 +6,8 @@ import com.ktune.shared.lyrics.LrcLib
 import com.ktune.shared.lyrics.LrcRedLyrics
 import com.ktune.shared.lyrics.Lyrics
 import com.ktune.shared.model.AccountInfo
+import com.ktune.shared.model.ArtistLink
+import com.ktune.shared.model.ArtistShelf
 import com.ktune.shared.model.AuthSession
 import com.ktune.shared.model.CollectionChunk
 import com.ktune.shared.model.CollectionPage
@@ -130,8 +132,51 @@ class YouTubeMusic(
         return items.distinctBy { it.browseId }
     }
 
-    suspend fun collection(browseId: String): CollectionPage =
-        Parsers.collection(innerTube.browse(client, browseId = browseId, setLogin = isLoggedIn).json())
+    /** プレイリスト・アルバム・アーティストのページ。 */
+    suspend fun collection(browseId: String): CollectionPage {
+        val root = innerTube.browse(client, browseId = browseId, setLogin = isLoggedIn).json()
+        return Parsers.artistPage(root) ?: Parsers.collection(root)
+    }
+
+    /**
+     * アーティストのページの棚の「すべて表示」。棚に出ていたものの後ろに、続きにしかないものを足す
+     * （続きが空だったり、棚に出ていたものが続きに入っていなかったりするため）。
+     */
+    suspend fun shelfItems(shelf: ArtistShelf): List<MusicItem> {
+        val more = shelf.more ?: return shelf.items
+        var page = innerTube.browse(client, browseId = more.browseId, params = more.params, setLogin = isLoggedIn).json()
+        val items = (shelf.items + Parsers.shelfItems(page)).toMutableList()
+        var token = Parsers.continuation(page)
+        var pages = 0
+        while (token != null && pages++ < 10) {
+            page = innerTube.browse(client, continuation = token, setLogin = isLoggedIn).json()
+            val next = Parsers.shelfItems(page)
+            if (next.isEmpty()) break
+            items += next
+            token = Parsers.continuation(page)
+        }
+        return items.distinctBy(Parsers::idOf)
+    }
+
+    /** ページに出ていない残りの曲。アーティストなら全曲のプレイリストの曲（ページに出ている曲も含む）。 */
+    suspend fun collectionRest(page: CollectionPage): List<Song> {
+        val all = page.artist?.allSongsId?.let { collection(it) } ?: return collectionRest(page.continuation)
+        return all.songs + collectionRest(all.continuation)
+    }
+
+    private val artistCache = LruCache<String, List<ArtistLink>>(200)
+    private val artistMutex = Mutex()
+
+    /**
+     * 曲のアーティストのうち、ページを開けるもの。どのアーティストのページもわからなければ空。
+     * 一覧の曲はアーティストの名前しか持っていない（保存したキューやプレイリストも同じ）ので、開くときに曲の ID から調べる。
+     */
+    suspend fun songArtists(videoId: String): List<ArtistLink> {
+        artistMutex.withLock { artistCache[videoId] }?.let { return it }
+        val artists = Parsers.songArtists(innerTube.next(client, videoId = videoId).json(), videoId)
+        if (artists.isNotEmpty()) artistMutex.withLock { artistCache[videoId] = artists }
+        return artists
+    }
 
     suspend fun collectionMore(continuation: String): CollectionChunk =
         Parsers.collectionContinuation(

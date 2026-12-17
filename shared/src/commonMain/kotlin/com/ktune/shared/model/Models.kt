@@ -55,10 +55,33 @@ data class CollectionPage(
      * 同じ曲が2回以上入っていても、1つずつ別の ID を持つ。
      */
     val setVideoIds: List<String?> = emptyList(),
+    /** アーティスト（または個人のチャンネル）のページなら、その中身。[songs] は人気曲の上位だけ。 */
+    val artist: ArtistDetails? = null,
 )
+
+/** アーティストのページの、曲以外の中身。 */
+data class ArtistDetails(
+    /** 「人気曲」の見出し。曲の棚がない個人のチャンネルでは null（[CollectionPage.songs] はページに並ぶ動画）。 */
+    val songsTitle: String?,
+    /** 全曲が入ったプレイリストの browseId（VL…）。 */
+    val allSongsId: String?,
+    /** 「アルバム」「おすすめのアーティスト」などの棚。YouTube Music の見出しと順番のまま。 */
+    val shelves: List<ArtistShelf>,
+)
+
+data class ArtistShelf(val title: String, val items: List<MusicItem>, val more: ShelfMore? = null)
+
+/** 棚の「すべて表示」の中身がある場所。 */
+data class ShelfMore(val browseId: String, val params: String?) {
+    /** 曲・動画のプレイリストとして開ける。違えば、カードの一覧（アルバムなど）。 */
+    val isPlaylist: Boolean get() = browseId.startsWith("VL")
+}
 
 /** URL から取り込んだプレイリスト・ミックスリスト。 */
 data class ImportedPlaylist(val title: String, val songs: List<Song>)
+
+/** 曲のアーティスト（または動画の投稿者）と、そのページの browseId（UC…）。 */
+data class ArtistLink(val browseId: String, val name: String)
 
 /** プレイリストの続き（2ページ目以降）。 */
 data class CollectionChunk(
