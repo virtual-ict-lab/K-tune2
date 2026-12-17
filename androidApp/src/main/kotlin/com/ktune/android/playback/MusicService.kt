@@ -171,6 +171,7 @@ class MusicService : MediaSessionService() {
             }
         }
         player.addListener(Autoplay(player, youTube, app.settings, scope))
+        player.addListener(RewindAtQueueEnd(app.settings))
         SleepTimerEnforcer(player, app.sleepTimer, scope).also {
             player.addListener(it)
             it.start()
@@ -490,6 +491,21 @@ private class Autoplay(
                 }
             }
         }
+    }
+}
+
+/**
+ * 「再生キューの最後まで来たら：停止」：最後の曲を再生し終えたら、キューの最初の曲の最初に戻して止める。
+ * 再生ボタンを押すと、キューの最初から聞き直せる。
+ */
+private class RewindAtQueueEnd(private val settings: AppSettings) : Player.Listener {
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (!events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || player.playbackState != Player.STATE_ENDED) return
+        if (settings.state.value.endAction != EndAction.Stop || player.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (player.mediaItemCount == 0) return
+        // 先に止めておかないと、戻したあとにそのまま再生が始まる
+        player.playWhenReady = false
+        player.seekTo(0, 0L)
     }
 }
 
