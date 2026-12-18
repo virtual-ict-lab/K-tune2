@@ -87,6 +87,24 @@ fun SongRow(
     leading: (@Composable () -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
+    // メニューのある曲一覧の行は、右にフリックで「次に再生」、引いたまま止めると「次に再生」「キューに追加」のボタン
+    if (showMenu) {
+        SwipeToQueueRow(song, modifier) { SongRowContent(song, onClick, Modifier, isCurrent, showMenu, leading, onRemoveFromPlaylist) }
+    } else {
+        SongRowContent(song, onClick, modifier, isCurrent, showMenu, leading, onRemoveFromPlaylist)
+    }
+}
+
+@Composable
+private fun SongRowContent(
+    song: Song,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    isCurrent: Boolean,
+    showMenu: Boolean,
+    leading: (@Composable () -> Unit)?,
+    onRemoveFromPlaylist: (() -> Unit)?,
+) {
     Row(
         modifier = modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

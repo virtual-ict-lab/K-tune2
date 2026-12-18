@@ -582,7 +582,7 @@ private data class QueueEntry(val key: String, val song: Song)
 private fun keyed(queue: List<Song>): List<QueueEntry> =
     occurrenceKeys(queue.map { it.videoId }).zip(queue, ::QueueEntry)
 
-/** 再生キュー。ドラッグで並べ替え、×で削除。上部にシャッフル・全削除・繰り返し設定。 */
+/** 再生キュー。ドラッグで並べ替え、×か左右へのフリックで削除。上部にシャッフル・全削除・繰り返し設定。 */
 @Composable
 private fun QueuePanel(state: PlayerState, controller: PlayerController, onMessage: (String) -> Unit) {
     val actual = remember(state.queue) { keyed(state.queue) }
@@ -652,6 +652,15 @@ private fun QueuePanel(state: PlayerState, controller: PlayerController, onMessa
         ) {
             itemsIndexed(entries, key = { _, e -> e.key }) { index, entry ->
                 ReorderableItem(reorderState, key = entry.key) { isDragging ->
+                    // 再生中の曲以外は、左右どちらかにフリックするとキューから消える
+                    SwipeToRemoveRow(
+                        enabled = entry.key != currentKey && dragFrom == null,
+                        onRemove = {
+                            val at = entries.indexOfFirst { it.key == entry.key }
+                            if (at >= 0) controller.removeQueueItem(at)
+                        },
+                        resetKey = state.queue,
+                    ) {
                     Surface(
                         color = if (isDragging) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(8.dp),
@@ -696,6 +705,7 @@ private fun QueuePanel(state: PlayerState, controller: PlayerController, onMessa
                                 Spacer(Modifier.width(48.dp))
                             }
                         }
+                    }
                     }
                 }
             }
