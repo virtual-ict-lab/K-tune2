@@ -26,7 +26,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** 曲一覧の右フリック（次に再生・押さえたままでボタン）と、再生キューのフリックでの削除。 */
+/** 曲一覧の右フリック（次に再生・押さえたままでボタン）・左フリック（キューに追加）と、再生キューのフリックでの削除。 */
 @OptIn(ExperimentalTestApi::class)
 class SwipeRowsUiTest {
     @BeforeTest
@@ -58,6 +58,22 @@ class SwipeRowsUiTest {
         onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY), Offset(30f, centerY), 400) }
         waitForIdle()
         assertEquals(listOf("next v1"), log.toList())
+    }
+
+    @Test
+    fun flickLeftAddsToQueue() = runComposeUiTest {
+        var clicked = 0
+        setContent {
+            CompositionLocalProvider(LocalSongActions provides actions) { SongRow(one, onClick = { clicked++ }) }
+        }
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(600f, centerY), Offset(150f, centerY), 120) }
+        waitForIdle()
+        assertEquals(listOf("add v1"), log.toList())
+        assertEquals(0, clicked)
+        // 短く動かしただけなら何もしない
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(600f, centerY), Offset(570f, centerY), 400) }
+        waitForIdle()
+        assertEquals(listOf("add v1"), log.toList())
     }
 
     @Test

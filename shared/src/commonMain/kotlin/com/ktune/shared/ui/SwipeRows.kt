@@ -72,7 +72,7 @@ private const val QueueHoldMillis = 450L
 private const val FlingDpPerSecond = 1000f
 
 /**
- * 曲一覧の行。右にフリックすると「次に再生」。右に引いたまま止めておくと
+ * 曲一覧の行。右にフリックすると「次に再生」、左にフリックすると「キューに追加」。右に引いたまま止めておくと
  * 「次に再生」と「キューに追加」のボタンが出て、離してもそのまま残る（行を押すか左に戻すと閉じる）。
  * アラビア語など右から左に書く言語では、向きが左右逆になる。
  */
@@ -105,9 +105,9 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val wasOpen = revealed
                     var overSlop = 0f
-                    // 右向き（開いているときは左右とも）の横の動きだけを受け取る。左向きは外側（タブの切り替えなど）に任せる
+                    // 右向きは「次に再生」、左向きは「キューに追加」
                     val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        if (wasOpen || over * dir > 0f) { change.consume(); overSlop = over }
+                        change.consume(); overSlop = over
                     } ?: return@awaitEachGesture
                     settling?.cancel()
                     val tracker = VelocityTracker()
@@ -116,7 +116,7 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                     fun update(dx: Float) {
                         // ボタンを出したら、指を離すまで行は動かさない（2つのボタンが見える位置に置いておく）
                         if (revealed && !wasOpen) return
-                        x = (x + dx * dir).coerceIn(0f, buttonsWidth + threshold)
+                        x = (x + dx * dir).coerceIn(if (wasOpen) 0f else -buttonsWidth, buttonsWidth + threshold)
                         if (wasOpen) return
                         if (x >= threshold) {
                             if (holdJob == null) holdJob = scope.launch {
@@ -142,6 +142,10 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                         wasOpen -> if (finished && x > buttonsWidth / 2 && velocity > -fling) settle(buttonsWidth) else close()
                         finished && (x >= threshold || (velocity > fling && x > threshold / 3)) -> {
                             actions.playNext(listOf(song))
+                            settle(0f)
+                        }
+                        finished && (x <= -threshold || (velocity < -fling && x < -threshold / 3)) -> {
+                            actions.addToQueue(listOf(song))
                             settle(0f)
                         }
                         else -> settle(0f)
@@ -183,11 +187,34 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                     }
                 }
             }
+        } else if (x < -0.5f) {
+            // 左に引いているあいだは、右端に「キューに追加」
+            Row(
+                Modifier.matchParentSize().background(MaterialTheme.colorScheme.tertiaryContainer).padding(end = 20.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val ready = x <= -threshold
+                Text(
+                    tr("キューに追加", "Add to queue", "إضافة إلى القائمة", "Aldoni al la vico"),
+                    style = if (ready) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(if (ready) 28.dp else 24.dp),
+                )
+            }
         }
         Box(
             Modifier
                 .offset { IntOffset(x.roundToInt(), 0) }
-                .then(if (x > 0.5f) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier),
+                .then(if (abs(x) > 0.5f) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier),
         ) {
             content()
             // ボタンを出しているあいだは、行を押すと閉じる（曲は再生しない）
