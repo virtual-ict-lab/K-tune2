@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +40,12 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -57,23 +61,50 @@ import androidx.compose.ui.unit.dp
 import com.ktune.shared.i18n.tr
 import com.ktune.shared.model.Song
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 右にこれだけ引いて離すと「次に再生」。引いたまま止めておくとボタンが出る。 */
+/** 右にこれだけ引いて離すとボタンを出す（左なら「キューに追加」）。 */
 private val QueueSwipeThreshold = 80.dp
+/** 右にこれだけ長く引いて離すと、ボタンを出さずにそのまま「次に再生」。 */
+private val QueuePlayNextThreshold = 160.dp
 /** ボタンを出したときに、曲の行をずらしておく幅（ボタン2つ分）。 */
 private val QueueButtonsWidth = 200.dp
-/** 引いたまま、これだけ止めておくとボタンを出す。 */
-private const val QueueHoldMillis = 450L
+/**
+ * 横のスライドとみなす傾きの上限（縦の動き ÷ 横の動き）。0.4 で真横から約22度まで。
+ * これより斜めに動かしたときは、行は動かさず、一覧の縦のスクロールに任せる。
+ */
+private const val MaxHorizontalSlope = 0.4f
 /** 指を離した勢いがこれより速ければ、短く引いただけでも操作したことにする（dp/秒）。 */
 private const val FlingDpPerSecond = 1000f
 
 /**
- * 曲一覧の行。右にフリックすると「次に再生」、左にフリックすると「キューに追加」。右に引いたまま止めておくと
- * 「次に再生」と「キューに追加」のボタンが出て、離してもそのまま残る（行を押すか左に戻すと閉じる）。
+ * 指がほぼ真横に動いたときだけ、横のスライドの始まりとして受け取る。動いた向きが斜めすぎるときや、
+ * 先に一覧の縦のスクロールが動き出したときは null を返す。返すのは指の id と、それまでに横に動いた量。
+ */
+private suspend fun AwaitPointerEventScope.awaitStrictHorizontalSlop(down: PointerInputChange): Pair<PointerId, Float>? {
+    val slop = viewConfiguration.touchSlop
+    var total = Offset.Zero
+    while (true) {
+        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return null
+        if (!change.pressed || change.isConsumed) return null
+        total += change.positionChange()
+        if (total.getDistance() >= slop) {
+            if (abs(total.y) > abs(total.x) * MaxHorizontalSlope) return null
+            change.consume()
+            return change.id to total.x
+        }
+        // 同じ動きを親（一覧の縦のスクロール）が受け取ったら譲る
+        val after = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: return null
+        if (after.isConsumed) return null
+    }
+}
+
+/**
+ * 曲一覧の行。右に長く引いて離すと「次に再生」、左にフリックすると「キューに追加」。右に短く引いて離すと
+ * 「次に再生」と「キューに追加」のボタンが出て、そのまま残る（行を押すか左に戻すと閉じる）。
+ * 横のスライドは、ほぼ真横に動かしたときだけ受け取る。
  * アラビア語など右から左に書く言語では、向きが左右逆になる。
  */
 @Composable
@@ -84,6 +115,7 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
     val dir = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     val density = LocalDensity.current
     val threshold = with(density) { QueueSwipeThreshold.toPx() }
+    val playNextAt = with(density) { QueuePlayNextThreshold.toPx() }
     val buttonsWidth = with(density) { QueueButtonsWidth.toPx() }
     val fling = with(density) { FlingDpPerSecond.dp.toPx() }
 
@@ -104,46 +136,31 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val wasOpen = revealed
-                    var overSlop = 0f
-                    // 右向きは「次に再生」、左向きは「キューに追加」
-                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        change.consume(); overSlop = over
-                    } ?: return@awaitEachGesture
+                    // 右向きは短く引くとボタン、長く引くと「次に再生」。左向きは「キューに追加」
+                    val (dragId, startDx) = awaitStrictHorizontalSlop(down) ?: return@awaitEachGesture
                     settling?.cancel()
                     val tracker = VelocityTracker()
                     tracker.addPosition(down.uptimeMillis, down.position)
-                    var holdJob: Job? = null
                     fun update(dx: Float) {
-                        // ボタンを出したら、指を離すまで行は動かさない（2つのボタンが見える位置に置いておく）
-                        if (revealed && !wasOpen) return
+                        val wasFar = x >= playNextAt
                         x = (x + dx * dir).coerceIn(if (wasOpen) 0f else -buttonsWidth, buttonsWidth + threshold)
-                        if (wasOpen) return
-                        if (x >= threshold) {
-                            if (holdJob == null) holdJob = scope.launch {
-                                delay(QueueHoldMillis)
-                                revealed = true
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                settle(buttonsWidth)
-                            }
-                        } else {
-                            holdJob?.cancel(); holdJob = null
-                        }
+                        // 「次に再生」になる幅を越えたら、指に知らせる
+                        if (!wasOpen && !wasFar && x >= playNextAt) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     }
-                    update(overSlop)
-                    val finished = horizontalDrag(drag.id) { change ->
+                    update(startDx)
+                    val finished = horizontalDrag(dragId) { change ->
                         tracker.addPosition(change.uptimeMillis, change.position)
                         update(change.positionChange().x)
                         change.consume()
                     }
-                    holdJob?.cancel()
                     val velocity = tracker.calculateVelocity().x * dir
                     when {
-                        revealed && !wasOpen -> settle(buttonsWidth)
                         wasOpen -> if (finished && x > buttonsWidth / 2 && velocity > -fling) settle(buttonsWidth) else close()
-                        finished && (x >= threshold || (velocity > fling && x > threshold / 3)) -> {
+                        finished && x >= playNextAt -> {
                             actions.playNext(listOf(song))
                             settle(0f)
                         }
+                        finished && x >= threshold -> { revealed = true; settle(buttonsWidth) }
                         finished && (x <= -threshold || (velocity < -fling && x < -threshold / 3)) -> {
                             actions.addToQueue(listOf(song))
                             settle(0f)
@@ -155,7 +172,7 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
     ) {
         if (x > 0.5f) {
             Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primaryContainer)) {
-                if (revealed) {
+                if (revealed || x < playNextAt) {
                     Row(Modifier.fillMaxHeight().width(QueueButtonsWidth)) {
                         RevealedButton(tr("次に再生", "Play next", "تشغيل التالي", "Ludi poste"), Icons.AutoMirrored.Filled.PlaylistPlay) {
                             close(); actions.playNext(listOf(song))
@@ -169,17 +186,17 @@ fun SwipeToQueueRow(song: Song, modifier: Modifier = Modifier, content: @Composa
                         Modifier.fillMaxHeight().padding(start = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val ready = x >= threshold
+                        // ここまで引くと、離せば「次に再生」
                         Icon(
                             Icons.AutoMirrored.Filled.PlaylistPlay,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(if (ready) 28.dp else 24.dp),
+                            modifier = Modifier.size(28.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             tr("次に再生", "Play next", "تشغيل التالي", "Ludi poste"),
-                            style = if (ready) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
                             softWrap = false,
@@ -253,6 +270,7 @@ private fun RevealedButton(label: String, icon: ImageVector, onClick: () -> Unit
 
 /**
  * 左右どちらかにフリックすると消える行（再生キュー用）。幅の4割を超えて引くか、勢いよく払うと [onRemove] を呼ぶ。
+ * 曲一覧と同じく、ほぼ真横に動かしたときだけ受け取る。
  * [resetKey] が変わったら（キューが実際に減ったら）、ずらした位置を元に戻す。
  */
 @Composable
@@ -282,15 +300,12 @@ fun SwipeToRemoveRow(
                 if (!enabled) Modifier else Modifier.pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        var overSlop = 0f
-                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                            change.consume(); overSlop = over
-                        } ?: return@awaitEachGesture
+                        val (dragId, startDx) = awaitStrictHorizontalSlop(down) ?: return@awaitEachGesture
                         settling?.cancel()
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        x += overSlop
-                        val finished = horizontalDrag(drag.id) { change ->
+                        x += startDx
+                        val finished = horizontalDrag(dragId) { change ->
                             tracker.addPosition(change.uptimeMillis, change.position)
                             x += change.positionChange().x
                             change.consume()

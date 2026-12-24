@@ -26,7 +26,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** 曲一覧の右フリック（次に再生・押さえたままでボタン）・左フリック（キューに追加）と、再生キューのフリックでの削除。 */
+/** 曲一覧の右スライド（長く引くと次に再生・短く引くとボタン）・左フリック（キューに追加）と、再生キューのフリックでの削除。 */
 @OptIn(ExperimentalTestApi::class)
 class SwipeRowsUiTest {
     @BeforeTest
@@ -50,14 +50,31 @@ class SwipeRowsUiTest {
         setContent {
             CompositionLocalProvider(LocalSongActions provides actions) { SongRow(one, onClick = { clicked++ }) }
         }
-        onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY), Offset(400f, centerY), 120) }
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY), Offset(300f, centerY), 120) }
         waitForIdle()
         assertEquals(listOf("next v1"), log.toList())
         assertEquals(0, clicked)
+        // 少しくらいなら斜めでもよい
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY - 15f), Offset(300f, centerY + 15f), 120) }
+        waitForIdle()
+        assertEquals(listOf("next v1", "next v1"), log.toList())
         // 短く動かしただけなら何もしない
         onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY), Offset(30f, centerY), 400) }
         waitForIdle()
-        assertEquals(listOf("next v1"), log.toList())
+        assertEquals(listOf("next v1", "next v1"), log.toList())
+    }
+
+    @Test
+    fun diagonalSlideIsIgnored() = runComposeUiTest {
+        setContent {
+            CompositionLocalProvider(LocalSongActions provides actions) { SongRow(one, onClick = {}) }
+        }
+        // 真横から約27度ずれた向きでは、右にも左にも動かない
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(50f, centerY), Offset(250f, centerY - 100f), 150) }
+        waitForIdle()
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(600f, centerY), Offset(300f, centerY + 150f), 150) }
+        waitForIdle()
+        assertEquals(emptyList(), log.toList())
     }
 
     @Test
@@ -77,19 +94,15 @@ class SwipeRowsUiTest {
     }
 
     @Test
-    fun holdingShowsBothButtons() = runComposeUiTest {
+    fun shortRightSlideShowsBothButtons() = runComposeUiTest {
         var clicked = 0
         setContent {
             CompositionLocalProvider(LocalSongActions provides actions) { SongRow(one, onClick = { clicked++ }) }
         }
-        onNodeWithText("Song One").performTouchInput {
-            down(Offset(0f, centerY))
-            repeat(10) { moveBy(Offset(25f, 0f)) }
-        }
-        mainClock.advanceTimeBy(700)
-        onNodeWithText("Song One").performTouchInput { up() }
+        // 止めずに素早く払っても、短く引いただけならボタンを出す
+        onNodeWithText("Song One").performTouchInput { swipe(Offset(0f, centerY), Offset(130f, centerY), 120) }
         waitForIdle()
-        // 押さえたまま止めたので、離しても「次に再生」はしない
+        // 短く引いたので、離しても「次に再生」はしない
         assertEquals(emptyList(), log.toList())
         onNodeWithText("Add to queue").performClick()
         waitForIdle()
