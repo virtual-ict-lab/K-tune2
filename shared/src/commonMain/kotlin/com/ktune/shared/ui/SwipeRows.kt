@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
@@ -285,6 +286,8 @@ fun SwipeToRemoveRow(
     val fling = with(LocalDensity.current) { FlingDpPerSecond.dp.toPx() }
     var x by remember { mutableFloatStateOf(0f) }
     var width by remember { mutableIntStateOf(0) }
+    val canSwipe by rememberUpdatedState(enabled)
+    val remove by rememberUpdatedState(onRemove)
     var settling by remember { mutableStateOf<Job?>(null) }
     fun settle(target: Float, then: () -> Unit = {}) {
         settling?.cancel()
@@ -296,31 +299,32 @@ fun SwipeToRemoveRow(
         modifier
             .fillMaxWidth()
             .onSizeChanged { width = it.width }
-            .then(
-                if (!enabled) Modifier else Modifier.pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val (dragId, startDx) = awaitStrictHorizontalSlop(down) ?: return@awaitEachGesture
-                        settling?.cancel()
-                        val tracker = VelocityTracker()
-                        tracker.addPosition(down.uptimeMillis, down.position)
-                        x += startDx
-                        val finished = horizontalDrag(dragId) { change ->
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            x += change.positionChange().x
-                            change.consume()
-                        }
-                        val velocity = tracker.calculateVelocity().x
-                        val sameWay = velocity * x > 0f
-                        if (finished && width > 0 && (abs(x) > width * 0.4f || (sameWay && abs(velocity) > fling && abs(x) > width * 0.1f))) {
-                            val target = if (x > 0f) width.toFloat() else -width.toFloat()
-                            settle(target) { onRemove() }
-                        } else {
-                            settle(0f)
-                        }
+            // 指が触れている途中でこの検出を付け外しすると、行の中のつまみのドラッグ（並べ替え）まで途切れる。
+            // そのため、いつも付けておき、使えるかどうかは触れたときに確かめる
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!canSwipe) return@awaitEachGesture
+                    val (dragId, startDx) = awaitStrictHorizontalSlop(down) ?: return@awaitEachGesture
+                    settling?.cancel()
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    x += startDx
+                    val finished = horizontalDrag(dragId) { change ->
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        x += change.positionChange().x
+                        change.consume()
                     }
-                },
-            ),
+                    val velocity = tracker.calculateVelocity().x
+                    val sameWay = velocity * x > 0f
+                    if (finished && width > 0 && (abs(x) > width * 0.4f || (sameWay && abs(velocity) > fling && abs(x) > width * 0.1f))) {
+                        val target = if (x > 0f) width.toFloat() else -width.toFloat()
+                        settle(target) { remove() }
+                    } else {
+                        settle(0f)
+                    }
+                }
+            },
     ) {
         if (abs(x) > 0.5f) {
             Box(

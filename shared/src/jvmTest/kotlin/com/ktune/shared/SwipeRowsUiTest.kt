@@ -6,7 +6,9 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -133,7 +135,36 @@ class SwipeRowsUiTest {
         assertEquals(listOf(2, 1), removed.toList())
     }
 
-    private class FakePlayer(initial: PlayerState, private val removed: MutableList<Int>) : PlayerController {
+    /** フリックでの削除を付けた行でも、左のつまみを引いて並べ替えられる（少し横にずれても消えない）。 */
+    @Test
+    fun draggingTheHandleReordersTheQueue() = runComposeUiTest {
+        val removed = mutableListOf<Int>()
+        val moved = mutableListOf<Pair<Int, Int>>()
+        val player = FakePlayer(PlayerState(current = one, queue = listOf(one, two, three), currentIndex = 0), removed, moved)
+        setContent {
+            CompositionLocalProvider(LocalSongActions provides actions) {
+                NowPlayingScreen(player.state.value, player, onCollapse = {}, onOutputDevice = null, onMessage = {})
+            }
+        }
+        onNodeWithContentDescription("Queue").performClick()
+        waitForIdle()
+        // 再生中ではない曲（2曲目）を、1つ下へ
+        onAllNodesWithContentDescription("Reorder", useUnmergedTree = true)[1].performTouchInput { down(center) }
+        repeat(14) {
+            onRoot().performTouchInput { moveBy(Offset(1f, 5f)) }
+            waitForIdle()
+        }
+        onRoot().performTouchInput { up() }
+        waitForIdle()
+        assertEquals(listOf(1 to 2), moved.toList())
+        assertEquals(emptyList(), removed.toList())
+    }
+
+    private class FakePlayer(
+        initial: PlayerState,
+        private val removed: MutableList<Int>,
+        private val moved: MutableList<Pair<Int, Int>> = mutableListOf(),
+    ) : PlayerController {
         override val state = MutableStateFlow(initial)
         override fun playQueue(songs: List<Song>, startIndex: Int, shuffle: Boolean) = Unit
         override fun playNext(songs: List<Song>) = Unit
@@ -143,7 +174,7 @@ class SwipeRowsUiTest {
         override fun previous() = Unit
         override fun seekTo(positionMs: Long) = Unit
         override fun skipToIndex(index: Int) = Unit
-        override fun moveQueueItem(from: Int, to: Int) = Unit
+        override fun moveQueueItem(from: Int, to: Int) { moved += from to to }
         override fun removeQueueItem(index: Int) { removed += index }
         override fun clearQueue() = Unit
         override fun shuffleQueue() = Unit
