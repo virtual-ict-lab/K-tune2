@@ -591,6 +591,20 @@ class YouTubeMusic(
         }
     }
 
+    /** 「ログインが必要」と断られた曲と、そのときの詳細。同じ曲の2回目以降は、ライブラリが詳細を返さないことがある。 */
+    private val refusals = LruCache<String, String>(100)
+
+    private suspend fun streamFailure(videoId: String, e: StreamResolveException): IllegalStateException {
+        val details = if (isLoginRefusal(e)) {
+            describeFailure(e).also { streamMutex.withLock { refusals[videoId] = it } }
+        } else if (e.diagnostics == null && e.reason == StreamResolveException.Reason.UNAVAILABLE) {
+            streamMutex.withLock { refusals[videoId] }
+        } else {
+            null
+        }
+        return if (details != null) StreamRefusedException(loginRefusalMessage(details), e) else IllegalStateException(describeFailure(e), e)
+    }
+
     private suspend fun extractYouTubeStream(videoId: String, quality: StreamQuality): YouTubeAudio {
         val excluded = mutableSetOf<String>()
         repeat(3) {
@@ -606,7 +620,7 @@ class YouTubeMusic(
                     },
                 )
             } catch (e: StreamResolveException) {
-                throw IllegalStateException(describeFailure(e), e)
+                throw streamFailure(videoId, e)
             } ?: error(tr("再生できるストリームが見つかりませんでした", "No playable stream found", "لم يُعثر على بث قابل للتشغيل", "Neniu ludebla fluo troviĝis"))
 
             // SABR方式（独自の分割配信）はまだ未対応なので、別のクライアントで取り直す

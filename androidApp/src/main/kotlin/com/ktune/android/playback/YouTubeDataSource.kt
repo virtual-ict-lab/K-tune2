@@ -10,6 +10,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import com.ktune.shared.i18n.tr
 import com.ktune.shared.model.ResolvedStream
+import com.ktune.shared.youtube.StreamRefusedException
 import com.ktune.shared.youtube.YouTubeMusic
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
@@ -86,12 +87,22 @@ class YouTubeDataSource(
         val resolved = try {
             runBlocking { resolve(videoId) }
         } catch (e: Exception) {
-            throw IOException(tr("再生URLを取得できませんでした: ${e.message}", "Couldn't get the playback URL: ${e.message}", "تعذّر الحصول على رابط التشغيل: ${e.message}", "Ne eblis akiri la ludan URL: ${e.message}"), e)
+            throw resolveFailure(e)
         }
         stream = resolved
         end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.position + dataSpec.length else resolved.contentLength ?: -1L
         openChunk()
     }
+
+    /** 断られたときの説明はそれだけで読めるので、前置きを付けない。 */
+    private fun resolveFailure(e: Exception) = IOException(
+        if (e is StreamRefusedException) {
+            e.message
+        } else {
+            tr("再生URLを取得できませんでした: ${e.message}", "Couldn't get the playback URL: ${e.message}", "تعذّر الحصول على رابط التشغيل: ${e.message}", "Ne eblis akiri la ludan URL: ${e.message}")
+        },
+        e,
+    )
 
     private fun HttpDataSource.InvalidResponseCodeException.isExpired() = responseCode == 403 || responseCode == 410
 
@@ -109,7 +120,7 @@ class YouTubeDataSource(
             stream = try {
                 runBlocking { resolve(id) }
             } catch (cause: Exception) {
-                throw IOException(tr("再生URLを取得できませんでした: ${cause.message}", "Couldn't get the playback URL: ${cause.message}", "تعذّر الحصول على رابط التشغيل: ${cause.message}", "Ne eblis akiri la ludan URL: ${cause.message}"), cause)
+                throw resolveFailure(cause)
             }
             openChunk()
         }
